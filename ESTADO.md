@@ -56,7 +56,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 | S3 | Sin fecha límite | Abierto | — |
 | S4 | Audio de 30 s, posponer 5 min, se vale votarse, sin tope de amigos | Abierto (posponer validado) | R1 |
 | S5 | A los amigos se les pasa la app como archivo | Reemplazado por D12: solo para pruebas internas | — |
-| S6 | La alarma suena en una mañana real | Abierto: lo informa el usuario. Si falla, se vuelve a F1 | — |
+| S6 | La alarma suena en una mañana real | Abierto: el usuario todavía no la usó para despertarse (las de prueba suenan a horario). Se comprueba en F5 a más tardar; si falla, se vuelve a F1 | 12-05 |
 | S9 | El cierre a hora fija de Supabase alcanza en el plan gratis | Abierto | F3 |
 
 ## 6. Incertidumbres abiertas
@@ -92,7 +92,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 
 ## 9. Temas abiertos
 
-- **iPhone** (pedido del usuario, revisar después de F5): exige reescribir la app, una Mac o servicio para armarla, y 99 US$ por año de Apple, que choca con D2. Desde iOS 26 Apple deja a otras apps poner alarmas que suenan en silencio (a verificar). Idea de Claude, más barata: que los amigos con iPhone participen como cómplices desde una página web (proponer y votar no necesita sonar), y la alarma siga solo en Android.
+- **iPhone** (pedido del usuario, revisar en F5 junto con I8): exige reescribir la app, una Mac o servicio para armarla, y 99 US$ por año de Apple, que choca con D2. Desde iOS 26 Apple deja a otras apps poner alarmas que suenan en silencio (a verificar). Idea de Claude, más barata: que los amigos con iPhone participen como cómplices desde una página web (proponer y votar no necesita sonar), y la alarma siga solo en Android.
 - **Cómo hacer F5** (antes de F5, decide el usuario): con la prueba cerrada de Google Play (pagar los 25 US$ en ese momento; los amigos la bajan de la tienda) o con el archivo a los amigos y Play después. Depende de I8.
 - Al pasar a Play: registrar en Google la huella de la firma de Play (R2). Supabase gratis se pausa tras una semana sin uso: la alarma suena igual, pero lo social se cae.
 - Interfaz definitiva, nombre (candidato "Complot") e ícono: antes de F5.
