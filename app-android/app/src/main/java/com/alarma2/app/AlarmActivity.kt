@@ -55,7 +55,11 @@ class AlarmActivity : Activity() {
 
     private fun boton(texto: String, accion: String, tipo: Estilo.TipoBoton, icono: Int) =
         Estilo.boton(this, texto, tipo, 26f, icono) {
-            startService(Intent(this@AlarmActivity, AlarmService::class.java).setAction(accion))
+            val id = AlarmService.sonandoId
+            android.util.Log.i("Alarma2", "Pantalla de alarma: tocó ${if (accion == AlarmService.ACCION_APAGAR) "APAGAR" else "POSPONER"} (alarma $id)")
+            startService(Intent(this@AlarmActivity, AlarmService::class.java).setAction(accion).putExtra(AlarmService.EXTRA_ORIGEN, "pantalla"))
+            // Apagar del todo: la revelación (si está desbloqueado se abre ya; si no, queda esperando).
+            if (accion == AlarmService.ACCION_APAGAR && id >= 0) Almacen.buscar(this@AlarmActivity, id)?.let { Revelar.alApagar(this@AlarmActivity, it, "pantalla") }
             finish()
         }.apply {
             // Cada botón ocupa casi un cuarto de la pantalla.

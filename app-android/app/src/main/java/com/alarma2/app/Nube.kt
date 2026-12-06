@@ -396,6 +396,19 @@ object Nube {
         return MisSonidos(o0.getLong("votacion"), fecha(o0, "sonar")!!, lista.sortedBy { it.posicion })
     }
 
+    /**
+     * La revelación de una alarma propia que ya sonó (o tenía que sonar) a la hora "sonar".
+     * Devuelve el texto tal cual lo manda el servicio ("null" si no hubo complot), para guardarlo en el celular.
+     */
+    fun revelacion(ctx: Context, localId: Int, sonar: Long): String =
+        rest(ctx, "POST", "rpc/revelacion", JSONObject().put("p_local", localId).put("p_sonar", Instant.ofEpochMilli(sonar).toString()).toString())
+
+    /** Avisa al servicio que el dueño ya vio la revelación: desde ahí sus audios se pueden borrar del depósito. */
+    fun marcarRevelada(ctx: Context, votacion: Long) {
+        rest(ctx, "POST", "rpc/marcar_revelada", JSONObject().put("p_votacion", votacion).toString())
+        Log.i(TAG, "Revelación vista: votación $votacion")
+    }
+
     /** Baja un audio del depósito a un archivo (sin guardarlo en otro lado). */
     fun bajarAudioA(ctx: Context, ruta: String, destino: java.io.File) {
         var (c, b) = httpBytes("GET", "/storage/v1/object/authenticated/audios/$ruta", null, token(ctx))

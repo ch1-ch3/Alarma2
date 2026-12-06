@@ -47,6 +47,12 @@
             android:name=".ComplotActivity"
             android:exported="false" />
 
+        <!-- Quién te despertó: aparece al apagar la alarma del todo -->
+        <activity
+            android:name=".RevelacionActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+
         <service
             android:name=".SincroTrabajo"
             android:exported="false"

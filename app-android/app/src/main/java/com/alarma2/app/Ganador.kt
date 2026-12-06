@@ -80,6 +80,10 @@ object Ganador {
         carpeta(ctx).listFiles()?.filter { it.name.startsWith("a${id}_") }?.forEach { it.delete() }
     }
 
+    /** El audio ya bajado de una propuesta (por su lugar en el orden), si está en el celular. */
+    fun archivoLocal(ctx: Context, id: Int, votacion: Long, posicion: Int): File? =
+        File(carpeta(ctx), "a${id}_${votacion}_${posicion}.wav").takeIf { it.exists() && it.length() > 44 }
+
     /** Próxima vez que suena según su hora y días, sin contar si está pospuesta. */
     fun proximoSinPosponer(a: Alarma, ahora: Long = System.currentTimeMillis()) = a.copy(pospuestaHasta = 0).proximoDisparo(ahora)
 

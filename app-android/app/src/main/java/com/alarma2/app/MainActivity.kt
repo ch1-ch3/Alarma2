@@ -95,6 +95,10 @@ class MainActivity : Activity() {
         super.onResume()
         Programador.reprogramarTodas(this)
         Sincro.avisar(this)
+        // Una revelación esperando (se apagó desde el aviso o bloqueado, o el celular estuvo apagado): se abre sola, una vez.
+        Revelar.pendiente(this)?.let { p ->
+            if (abiertasSolas.add(p.clave)) startActivity(Revelar.abrir(this, p.clave))
+        }
         reloj.post(refrescoPeriodico)
         reloj.post(refrescoNube)
     }
@@ -173,6 +177,16 @@ class MainActivity : Activity() {
 
     private fun pestanaAlarmas() {
         mostrarAvisos()
+        Revelar.pendiente(this)?.let { p ->
+            contenido.addView(Estilo.conIcono(Estilo.etiqueta(this, "El complot de las ${p.hora} te espera. ¿Quién fue?", 16f, Estilo.TINTA, fuerte = true), R.drawable.ic_complot, 26).apply {
+                background = Estilo.conRelieve(this@MainActivity, Estilo.MOSTAZA, Estilo.MOSTAZA_SOMBRA, Estilo.dpf(this@MainActivity, 20f), Estilo.dp(this@MainActivity, 4))
+                val pd = Estilo.dp(this@MainActivity, 16)
+                setPadding(pd, pd, pd, pd + Estilo.dp(this@MainActivity, 4))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { setMargins(0, 0, 0, Estilo.dp(this@MainActivity, 16)) }
+                setOnClickListener { startActivity(Revelar.abrir(this@MainActivity, p.clave)) }
+            })
+        }
         val cuantos = amistades?.count { it.aceptada } ?: 0
         contenido.addView(globo(when {
             cuantos == 1 -> "Tu cómplice ya está maquinando algo."
@@ -253,6 +267,8 @@ class MainActivity : Activity() {
             alCambiar = { on ->
                 a.activa = on
                 a.pospuestaHasta = 0
+                // Apagada: el complot de ese día se cancela (también en el servicio); lo bajado ya no vale.
+                if (!on) Ganador.olvidar(this@MainActivity, a.id)
                 Almacen.guardar(this@MainActivity, a)
                 Programador.programar(this@MainActivity, a)
                 Toast.makeText(this@MainActivity, if (on) "Prendida. Que tiemblen." else "Apagada. Zafaste.", Toast.LENGTH_SHORT).show()
@@ -268,6 +284,13 @@ class MainActivity : Activity() {
         dias.addView(Estilo.conIcono(Estilo.etiqueta(this, "${a.volumen}%", 15f, Estilo.TINTA_SUAVE), R.drawable.ic_volume_up, 18))
         t.addView(dias)
 
+        Revelar.ultimaVista(this, a.id)?.let { r ->
+            t.addView(Estilo.espacio(this, 10))
+            t.addView(Estilo.chip(this, "Ver quién fue (${r.hora})", Estilo.MOSTAZA, Estilo.TINTA, icono = R.drawable.ic_complot).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setOnClickListener { startActivity(Revelar.abrir(this@MainActivity, r.clave)) }
+            })
+        }
         if (a.activa) {
             t.addView(Estilo.espacio(this, 14))
             val caja = LinearLayout(this).apply {
@@ -687,6 +710,7 @@ class MainActivity : Activity() {
                             Programador.cancelar(this@MainActivity, existente.id)
                             Almacen.borrar(this@MainActivity, existente.id)
                             Ganador.olvidar(this@MainActivity, existente.id)
+                            Revelar.olvidarAlarma(this@MainActivity, existente.id)
                             d.dismiss()
                             mostrar()
                         }
@@ -741,6 +765,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** Revelaciones que ya se abrieron solas en esta sesión (para no insistir si no hay internet). */
+        private val abiertasSolas = HashSet<String>()
         private val Color_BORRAR = android.graphics.Color.parseColor("#FF9E80")
 
         /** Chip café "Cierra en 42 min": la votación cierra 15 minutos antes de que suene. */

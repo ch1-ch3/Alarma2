@@ -29,6 +29,8 @@ class AlarmService : Service() {
         const val ACCION_SONAR = "com.alarma2.SONAR"
         const val ACCION_POSPONER = "com.alarma2.POSPONER"
         const val ACCION_APAGAR = "com.alarma2.APAGAR"
+        /** De dónde vino el posponer o el apagar: "pantalla", "aviso" o "sola" (queda en el registro). */
+        const val EXTRA_ORIGEN = "origen"
         const val CANAL = "alarma_sonando"
         const val NOTIF_ID = 1
         const val POSPONER_MS = 5 * 60 * 1000L
@@ -50,7 +52,7 @@ class AlarmService : Service() {
     /** Sonidos a probar en orden (ganador o el que sigue al posponer). Vacío = reserva. */
     private var candidatos: List<Pair<Int, Ganador.Pieza>> = emptyList()
 
-    private val autoPosponer = Runnable { Log.i(TAG, "10 minutos sin apagar: se pospone sola"); posponer() }
+    private val autoPosponer = Runnable { Log.i(TAG, "10 minutos sin apagar: se pospone sola"); posponer("sola") }
     private val otraVuelta = Runnable {
         player?.let { it.seekTo(0); it.start(); Log.i(TAG, "Otra vuelta del sonido") }
     }
@@ -64,10 +66,11 @@ class AlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getIntExtra(Programador.EXTRA_ID, -1) ?: -1
+        val origen = intent?.getStringExtra(EXTRA_ORIGEN) ?: "desconocido"
         when (intent?.action) {
             ACCION_SONAR -> sonar(id)
-            ACCION_POSPONER -> posponer()
-            ACCION_APAGAR -> apagar()
+            ACCION_POSPONER -> { Log.i(TAG, "Botón POSPONER desde $origen (sonaba la alarma $sonandoId)"); posponer(origen) }
+            ACCION_APAGAR -> { Log.i(TAG, "Botón APAGAR desde $origen (sonaba la alarma $sonandoId)"); apagar(origen) }
             else -> if (sonandoId < 0) stopSelf()
         }
         return START_NOT_STICKY
@@ -93,6 +96,14 @@ class AlarmService : Service() {
 
         // ¿Viene de posponer? Entonces toca el siguiente sonido de la lista.
         val posponiendo = alarma.pospuestaHasta > 0
+        Revelar.olvidarEsperado(this, id)
+        // Ronda nueva (para la revelación): la hora original en que sonó, la que conoce el servicio.
+        if (!posponiendo || Revelar.rondaSonar(this, id) == null) {
+            val g = Ganador.guardado(this, id)
+            val ahora = System.currentTimeMillis()
+            val sonarOriginal = if (g != null && Math.abs(g.sonar - ahora) < 120_000) g.sonar else ahora / 60_000 * 60_000
+            Revelar.empezarRonda(this, id, sonarOriginal)
+        }
         candidatos = try { Ganador.elegir(this, alarma, posponiendo) } catch (e: Throwable) {
             Log.w(TAG, "No se pudo elegir el sonido; suena la reserva", e); emptyList()
         }
@@ -167,6 +178,7 @@ class AlarmService : Service() {
                 else mp.setDataSource(pieza.archivo!!)
                 empezar(mp)
                 Ganador.anotarSonado(this, sonandoId, indice)
+                Revelar.anotarComoSono(this, sonandoId, reserva = false)
                 Log.i(TAG, "Suena el sonido del complot n° ${indice + 1} (${if (pieza.banco != null) "banco ${pieza.banco}" else "audio bajado"})")
                 return
             } catch (e: Exception) {
@@ -181,6 +193,7 @@ class AlarmService : Service() {
                 mp.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
             }
             empezar(mp)
+            Revelar.anotarComoSono(this, sonandoId, reserva = true)
             Log.i(TAG, "Suena el sonido de reserva")
         } catch (e: Exception) {
             Log.e(TAG, "No pudo sonar el audio; vibra como último recurso", e)
@@ -257,12 +270,13 @@ class AlarmService : Service() {
         Log.i(TAG, "Alarma $id pospuesta 5 minutos")
     }
 
-    private fun posponer() {
+    private fun posponer(origen: String) {
         if (sonandoId >= 0) posponerAlarma(sonandoId)
+        else Log.w(TAG, "Posponer ($origen) sin alarma sonando: no hace nada")
         terminar()
     }
 
-    private fun apagar() {
+    private fun apagar(origen: String) {
         val id = sonandoId
         if (id >= 0) {
             Almacen.buscar(this, id)?.let { a ->
@@ -270,8 +284,12 @@ class AlarmService : Service() {
                 if (a.dias == 0) { a.activa = false; Programador.cancelar(this, id) }
                 Almacen.guardar(this, a)
                 if (a.activa) Programador.programar(this, a)
+                Log.i(TAG, "Alarma $id apagada (desde $origen)")
+                // La revelación, solo al apagar del todo. Si se apagó desde la pantalla, la abre la pantalla.
+                if (origen != "pantalla") Revelar.alApagar(this, a, origen)
             }
-            Log.i(TAG, "Alarma $id apagada")
+        } else {
+            Log.w(TAG, "Apagar ($origen) sin alarma sonando: no hace nada")
         }
         terminar()
     }
@@ -313,7 +331,7 @@ class AlarmService : Service() {
 
     private fun pendiente(accion: String, codigo: Int): PendingIntent =
         PendingIntent.getService(
-            this, codigo, Intent(this, AlarmService::class.java).setAction(accion),
+            this, codigo, Intent(this, AlarmService::class.java).setAction(accion).putExtra(EXTRA_ORIGEN, "aviso"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

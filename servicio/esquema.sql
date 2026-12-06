@@ -396,3 +396,89 @@ grant execute on function public.audio_del_dueno(text) to authenticated;
 drop policy if exists audios_ver on storage.objects;
 create policy audios_ver on storage.objects for select to authenticated
   using (bucket_id = 'audios' and (public.audio_visible(name) or public.audio_propio_sin_mandar(name) or public.audio_del_dueno(name)));
+
+
+-- =====================================================================
+-- F5: la revelación, los casos del dueño y la limpieza de audios
+-- Se puede correr de nuevo sin romper nada.
+-- Cambiar la hora y apagar o borrar ya lo resuelven preparar_votacion (F3) y el borrado en cascada:
+--  * cambia la hora: propuestas y votos siguen, se corre el cierre (y se reabre si la corrió para más tarde);
+--  * apaga la alarma: se borra el complot pendiente (sonar > ahora) con sus propuestas y votos;
+--  * borra la alarma: se borran sus votaciones, propuestas y votos.
+-- =====================================================================
+
+-- Cuándo vio el dueño la revelación (desde ahí sus audios se pueden borrar del depósito).
+alter table public.votaciones add column if not exists revelada timestamptz;
+
+-- La revelación de una alarma propia: quién propuso cada sonido, cómo se llama y quiénes lo votaron,
+-- del ganador al último. Solo después de la hora en que sonaba (antes devuelve nada: no se puede espiar).
+-- p_sonar: la hora en que sonó (o tenía que sonar) según el celular; se acepta 2 min de diferencia.
+create or replace function public.revelacion(p_local int, p_sonar timestamptz) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v public.votaciones;
+  r jsonb;
+begin
+  select * into v from public.votaciones x
+   where x.dueno = auth.uid() and x.local_id = p_local and x.estado = 'cerrada' and x.sonar <= now()
+     and x.sonar between p_sonar - interval '2 minutes' and p_sonar + interval '2 minutes'
+   order by x.sonar desc limit 1;
+  if v.id is null then return null; end if;
+  select jsonb_build_object(
+    'votacion', v.id, 'sonar', v.sonar,
+    'propuestas', coalesce(jsonb_agg(jsonb_build_object(
+      'id', p.id, 'posicion', o.n, 'nombre', p.nombre, 'tipo', p.tipo, 'banco', p.banco, 'audio', p.audio,
+      'autor', jsonb_build_object('usuario', a.usuario, 'nombre', a.nombre),
+      'votantes', coalesce((select jsonb_agg(jsonb_build_object('usuario', q.usuario, 'nombre', q.nombre) order by w.creado)
+                            from public.votos w join public.perfiles q on q.id = w.votante
+                            where w.votacion = v.id and w.propuesta = p.id), '[]'::jsonb)
+    ) order by o.n), '[]'::jsonb))
+  into r
+  from unnest(v.orden) with ordinality as o(pid, n)
+  join public.propuestas p on p.id = o.pid
+  join public.perfiles a on a.id = p.autor;
+  return r;
+end $$;
+revoke all on function public.revelacion(int, timestamptz) from public, anon;
+grant execute on function public.revelacion(int, timestamptz) to authenticated;
+
+-- El celular del dueño avisa que ya mostró la revelación (y guardó los audios en el celular).
+create or replace function public.marcar_revelada(p_votacion bigint) returns void
+language sql security definer set search_path = public as $$
+  update public.votaciones set revelada = coalesce(revelada, now())
+  where id = p_votacion and dueno = auth.uid() and estado = 'cerrada' and sonar <= now();
+$$;
+revoke all on function public.marcar_revelada(bigint) from public, anon;
+grant execute on function public.marcar_revelada(bigint) to authenticated;
+
+-- Audios del depósito que ya no hacen falta. Nunca el de un complot que el dueño todavía no vio
+-- (salvo que haya pasado una semana).
+create or replace function public.audios_para_borrar() returns setof text
+language sql stable security definer set search_path = public as $$
+  select o.name from storage.objects o
+  left join public.votaciones x on x.id = public.votacion_de_ruta(o.name)
+  where o.bucket_id = 'audios' and (
+    -- complot cancelado (alarma apagada o borrada) o archivo con un nombre que no sirve
+    (x.id is null and o.created_at < now() - interval '10 minutes')
+    -- sin dueño: su propuesta se borró (amigo sacado, cuenta borrada) o la subida nunca se mandó
+    or (x.id is not null
+        and not exists (select 1 from public.propuestas p where p.audio = o.name)
+        and (x.sonar < now() or o.created_at < now() - interval '1 hour'))
+    -- complot terminado: el dueño ya vio la revelación, o pasó una semana
+    or (x.id is not null and x.estado = 'cerrada' and x.sonar < now()
+        and (x.revelada is not null or x.sonar < now() - interval '7 days'))
+  );
+$$;
+revoke all on function public.audios_para_borrar() from public, anon, authenticated;
+grant execute on function public.audios_para_borrar() to service_role;
+
+-- Borrar archivos del depósito solo se puede por la vía de archivos de Supabase, no con SQL.
+-- Lo hace la función "limpiar-audios" (servicio/limpiar-audios/index.ts, incluida en el plan gratis),
+-- que este reloj llama una vez por hora.
+create extension if not exists pg_net;
+select cron.schedule('limpiar_audios', '7 * * * *', $$
+  select net.http_post(
+    url := 'https://rfyrrgfofqauygvgjumq.supabase.co/functions/v1/limpiar-audios',
+    headers := '{"Content-Type": "application/json"}'::jsonb,
+    body := '{}'::jsonb)
+$$);

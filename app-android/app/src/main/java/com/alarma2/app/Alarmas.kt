@@ -127,9 +127,13 @@ object Programador {
         if (!a.activa) {
             am.cancel(intentDisparo(ctx, a.id))
             Ganador.cancelarBajada(ctx, a.id)
+            Revelar.olvidarEsperado(ctx, a.id)
             return
         }
         val cuando = a.proximoDisparo()
+        // Para "te perdiste la alarma": cuándo tiene que sonar y a qué hora era la original (si está pospuesta).
+        val original = if (a.pospuestaHasta > System.currentTimeMillis()) Revelar.rondaSonar(ctx, a.id) ?: cuando else cuando
+        Revelar.anotarEsperado(ctx, a.id, cuando, original)
         val info = AlarmManager.AlarmClockInfo(cuando, intentMostrar(ctx))
         am.setAlarmClock(info, intentDisparo(ctx, a.id))
         // Aparte, y sin poder trabar lo de arriba: el despertador que baja el sonido ganador.
@@ -139,6 +143,7 @@ object Programador {
     fun cancelar(ctx: Context, id: Int) {
         ctx.getSystemService(AlarmManager::class.java).cancel(intentDisparo(ctx, id))
         Ganador.cancelarBajada(ctx, id)
+        Revelar.olvidarEsperado(ctx, id)
     }
 
     /** Vuelve a armar todas (al prender el celular, al cambiar la hora, al abrir la app). */

@@ -19,6 +19,10 @@ class AlarmReceiver : BroadcastReceiver() {
 /** Al prender el celular, cambiar la hora o actualizar la app: vuelve a armar todo. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        // Recién prendido: antes de volver a armar, ver si alguna sonaba mientras estaba apagado.
+        if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED || intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            try { Revelar.revisarPerdidas(ctx) } catch (e: Throwable) { android.util.Log.w("Alarma2", "Revisar perdidas: ${e.message}") }
+        }
         Programador.reprogramarTodas(ctx)
     }
 }
