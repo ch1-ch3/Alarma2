@@ -97,3 +97,254 @@ language sql security invoker set search_path = public as $$
 $$;
 revoke all on function public.aceptar_amistad(uuid) from public, anon;
 grant execute on function public.aceptar_amistad(uuid) to authenticated;
+
+
+-- =====================================================================
+-- F3: el complot (propuestas, votos, audios y cierre automático)
+-- Se puede correr de nuevo sin romper nada.
+-- Regla de oro: el dueño de una alarma no ve propuestas, votos ni audios de sus alarmas.
+-- Nada de esto participa en hacer sonar la alarma.
+-- =====================================================================
+
+-- Zona horaria del celular del dueño, para saber qué día es "mañana" en su casa.
+alter table public.alarmas add column if not exists zona text not null default 'America/Argentina/Buenos_Aires';
+
+-- Próxima vez que suena después de "desde", según hora, minuto, días y zona. No tiene en cuenta posponer.
+create or replace function public.proximo_sonar(h int, m int, d int, z text, desde timestamptz) returns timestamptz
+language plpgsql stable set search_path = public as $$
+declare
+  dia date := (desde at time zone z)::date;
+  t timestamptz;
+begin
+  for i in 0..8 loop
+    t := ((dia + i) + make_time(h, m, 0)) at time zone z;
+    -- días: lunes = bit 0 ... domingo = bit 6 (isodow: lunes = 1 ... domingo = 7)
+    if t > desde and (d = 0 or (d & (1 << (extract(isodow from dia + i)::int - 1))) <> 0) then
+      return t;
+    end if;
+  end loop;
+  return null;
+end $$;
+
+-- Votaciones: una por alarma y por día. Se abre sola y se cierra 15 min antes de "sonar".
+create table if not exists public.votaciones (
+  id bigint generated always as identity primary key,
+  dueno uuid not null,
+  local_id int not null,
+  sonar timestamptz not null,                 -- cuándo suena (el cierre es 15 min antes)
+  estado text not null default 'abierta' check (estado in ('abierta', 'cerrada')),
+  ganadora uuid,                              -- propuesta ganadora (vacío si nadie propuso)
+  orden uuid[] not null default '{}',         -- todas, de la ganadora a la última (para posponer en F4)
+  cerrada_en timestamptz,
+  creada timestamptz not null default now(),
+  foreign key (dueno, local_id) references public.alarmas (dueno, local_id) on delete cascade
+);
+create index if not exists votaciones_alarma on public.votaciones (dueno, local_id, sonar desc);
+create index if not exists votaciones_abiertas on public.votaciones (sonar) where estado = 'abierta';
+
+-- Propuestas: una por amigo y por votación, definitiva (no hay reglas para cambiar ni borrar).
+create table if not exists public.propuestas (
+  id uuid primary key default gen_random_uuid(),
+  votacion bigint not null references public.votaciones (id) on delete cascade,
+  autor uuid not null default auth.uid() references public.perfiles (id) on delete cascade,
+  tipo text not null check (tipo in ('grabado', 'subido', 'banco')),
+  banco text,                                 -- sonido del banco (viene dentro de la app)
+  audio text,                                 -- archivo en el depósito "audios": <votacion>/<autor>.wav
+  nombre text not null check (char_length(nombre) between 1 and 40),
+  duracion_ms int not null check (duracion_ms between 300 and 30000),
+  creado timestamptz not null default clock_timestamp(),
+  unique (votacion, autor),
+  unique (id, votacion),
+  check ((tipo = 'banco') = (banco is not null)),
+  check (tipo = 'banco' or audio is not null)
+);
+-- Un sonido del banco se propone una sola vez por votación ("ya lo propusieron").
+create unique index if not exists propuestas_banco_unico on public.propuestas (votacion, banco) where banco is not null;
+
+-- Votos: uno por persona y por votación; se cambia pisándolo. Se vale votarse a sí mismo.
+create table if not exists public.votos (
+  votacion bigint not null references public.votaciones (id) on delete cascade,
+  votante uuid not null default auth.uid() references public.perfiles (id) on delete cascade,
+  propuesta uuid not null,
+  creado timestamptz not null default now(),
+  primary key (votacion, votante),
+  foreign key (propuesta, votacion) references public.propuestas (id, votacion) on delete cascade
+);
+
+-- ¿Puedo ver esta votación? Solo los amigos del dueño (el dueño nunca: no es amigo de sí mismo).
+create or replace function public.puede_ver(v bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.votaciones x where x.id = v and public.son_amigos(auth.uid(), x.dueno));
+$$;
+
+-- ¿Puedo proponer o votar? Amigo del dueño, votación abierta y faltan más de 15 min.
+create or replace function public.puede_complotar(v bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.votaciones x
+    where x.id = v and x.estado = 'abierta' and x.sonar - interval '15 minutes' > now()
+      and public.son_amigos(auth.uid(), x.dueno)
+  );
+$$;
+
+-- Número de votación sacado de la ruta de un audio ("123/uuid.wav" -> 123); vacío si no sirve.
+create or replace function public.votacion_de_ruta(ruta text) returns bigint
+language sql immutable set search_path = public as $$
+  select case when split_part(ruta, '/', 1) ~ '^[0-9]{1,18}$' then split_part(ruta, '/', 1)::bigint end;
+$$;
+
+revoke all on function public.puede_ver(bigint), public.puede_complotar(bigint), public.votacion_de_ruta(text) from public, anon;
+grant execute on function public.puede_ver(bigint), public.puede_complotar(bigint), public.votacion_de_ruta(text) to authenticated;
+
+alter table public.votaciones enable row level security;
+alter table public.propuestas enable row level security;
+alter table public.votos enable row level security;
+revoke all on public.votaciones, public.propuestas, public.votos from anon, authenticated;
+grant select on public.votaciones to authenticated;           -- las abre y cierra solo el servicio
+grant select, insert on public.propuestas to authenticated;   -- sin cambiar ni borrar
+grant select, insert, update on public.votos to authenticated;
+
+drop policy if exists votaciones_ver on public.votaciones;
+create policy votaciones_ver on public.votaciones for select to authenticated using (public.son_amigos(auth.uid(), dueno));
+
+drop policy if exists propuestas_ver on public.propuestas;
+create policy propuestas_ver on public.propuestas for select to authenticated using (public.puede_ver(votacion));
+drop policy if exists propuestas_crear on public.propuestas;
+create policy propuestas_crear on public.propuestas for insert to authenticated with check (
+  autor = auth.uid() and public.puede_complotar(votacion)
+  and (audio is null or audio = votacion::text || '/' || auth.uid()::text || '.wav')
+);
+
+drop policy if exists votos_ver on public.votos;
+create policy votos_ver on public.votos for select to authenticated using (public.puede_ver(votacion));
+drop policy if exists votos_crear on public.votos;
+create policy votos_crear on public.votos for insert to authenticated with check (votante = auth.uid() and public.puede_complotar(votacion));
+drop policy if exists votos_cambiar on public.votos;
+create policy votos_cambiar on public.votos for update to authenticated
+  using (votante = auth.uid()) with check (votante = auth.uid() and public.puede_complotar(votacion));
+
+-- Abre, corre o cancela la votación pendiente de una alarma según sus datos actuales.
+--  * Apagada o borrada: se cancela el complot pendiente y se pierden las propuestas.
+--  * Sin votación pendiente (o la de hoy ya sonó): se abre la del próximo día que suena.
+--  * Cambió la hora: propuestas y votos se mantienen y se corre el cierre.
+--    Si ya había cerrado y la corrió para más tarde, se reabre.
+create or replace function public.preparar_votacion(p_dueno uuid, p_local int) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  a public.alarmas;
+  v public.votaciones;
+  prox timestamptz;
+begin
+  select * into a from public.alarmas where dueno = p_dueno and local_id = p_local;
+  if not found then return; end if;
+  select * into v from public.votaciones
+    where dueno = p_dueno and local_id = p_local and sonar > now() order by sonar desc limit 1;
+  if not a.activa then
+    delete from public.votaciones where dueno = p_dueno and local_id = p_local and sonar > now();
+    return;
+  end if;
+  prox := public.proximo_sonar(a.hora, a.minuto, a.dias, a.zona, now());
+  if prox is null then return; end if;
+  if v.id is null then
+    insert into public.votaciones (dueno, local_id, sonar) values (p_dueno, p_local, prox);
+  elsif v.sonar <> prox then
+    if v.estado = 'cerrada' and prox > v.sonar then
+      update public.votaciones set sonar = prox, estado = 'abierta', ganadora = null, orden = '{}', cerrada_en = null where id = v.id;
+    else
+      update public.votaciones set sonar = prox where id = v.id;
+    end if;
+  end if;
+end $$;
+revoke all on function public.preparar_votacion(uuid, int) from public, anon, authenticated;
+
+-- Cada vez que el dueño sube o cambia una alarma, se acomoda su votación.
+create or replace function public.alarma_cambio() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  perform public.preparar_votacion(new.dueno, new.local_id);
+  return null;
+end $$;
+revoke all on function public.alarma_cambio() from public, anon, authenticated;
+drop trigger if exists alarma_cambio on public.alarmas;
+create trigger alarma_cambio after insert or update on public.alarmas for each row execute function public.alarma_cambio();
+
+-- Cierre: gana la más votada; empate, la propuesta primero; una sola sin votos, esa.
+-- Guarda también el orden completo. Después abre la votación siguiente de las que se repiten y ya sonaron.
+create or replace function public.cerrar_votaciones() returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  v record;
+  lista uuid[];
+  n int := 0;
+begin
+  for v in select id from public.votaciones
+           where estado = 'abierta' and sonar - interval '15 minutes' <= now()
+           for update skip locked loop
+    select coalesce(array_agg(p.id order by coalesce(c.n, 0) desc, p.creado, p.id), '{}') into lista
+    from public.propuestas p
+    left join (select propuesta, count(*) as n from public.votos where votacion = v.id group by propuesta) c on c.propuesta = p.id
+    where p.votacion = v.id;
+    update public.votaciones set estado = 'cerrada', ganadora = lista[1], orden = lista, cerrada_en = now() where id = v.id;
+    n := n + 1;
+  end loop;
+  perform public.preparar_votacion(a.dueno, a.local_id) from public.alarmas a
+  where a.activa and a.dias <> 0
+    and not exists (select 1 from public.votaciones x where x.dueno = a.dueno and x.local_id = a.local_id and x.sonar > now());
+  return n;
+end $$;
+revoke all on function public.cerrar_votaciones() from public, anon, authenticated;
+
+-- Al dejar de ser amigos: se borran sus propuestas y votos de las votaciones pendientes del otro.
+create or replace function public.amistad_borrada() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.votos o using public.votaciones x
+   where o.votacion = x.id and x.sonar > now()
+     and ((o.votante = old.de and x.dueno = old.para) or (o.votante = old.para and x.dueno = old.de));
+  delete from public.propuestas p using public.votaciones x
+   where p.votacion = x.id and x.sonar > now()
+     and ((p.autor = old.de and x.dueno = old.para) or (p.autor = old.para and x.dueno = old.de));
+  return null;
+end $$;
+revoke all on function public.amistad_borrada() from public, anon, authenticated;
+drop trigger if exists amistad_borrada on public.amistades;
+create trigger amistad_borrada after delete on public.amistades for each row execute function public.amistad_borrada();
+
+-- Depósito de audios (privado). Archivo: <votacion>/<autor>.wav, hasta 2 MB.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('audios', 'audios', false, 2000000, array['audio/wav', 'audio/x-wav'])
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+-- Subir: solo a su propio nombre, en una votación abierta de un amigo.
+-- Pisar o leer el propio archivo: solo mientras todavía no mandó la propuesta (por si se cortó la subida).
+create or replace function public.audio_propio_sin_mandar(ruta text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select split_part(ruta, '/', 2) = auth.uid()::text || '.wav'
+     and public.puede_complotar(public.votacion_de_ruta(ruta))
+     and not exists (select 1 from public.propuestas p where p.votacion = public.votacion_de_ruta(ruta) and p.autor = auth.uid());
+$$;
+-- Escuchar: los amigos del dueño, y solo audios de propuestas que siguen en pie.
+create or replace function public.audio_visible(ruta text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.propuestas p where p.audio = ruta and public.puede_ver(p.votacion));
+$$;
+revoke all on function public.audio_propio_sin_mandar(text), public.audio_visible(text) from public, anon;
+grant execute on function public.audio_propio_sin_mandar(text), public.audio_visible(text) to authenticated;
+
+drop policy if exists audios_subir on storage.objects;
+create policy audios_subir on storage.objects for insert to authenticated
+  with check (bucket_id = 'audios' and public.audio_propio_sin_mandar(name));
+drop policy if exists audios_pisar on storage.objects;
+create policy audios_pisar on storage.objects for update to authenticated
+  using (bucket_id = 'audios' and public.audio_propio_sin_mandar(name))
+  with check (bucket_id = 'audios' and public.audio_propio_sin_mandar(name));
+drop policy if exists audios_ver on storage.objects;
+create policy audios_ver on storage.objects for select to authenticated
+  using (bucket_id = 'audios' and (public.audio_visible(name) or public.audio_propio_sin_mandar(name)));
+
+-- Cierre automático: Supabase Cron, una vez por minuto (incluido en el plan gratis).
+create extension if not exists pg_cron;
+select cron.schedule('cerrar_votaciones', '* * * * *', 'select public.cerrar_votaciones()');
+
+-- Abrir la votación de las alarmas que ya estaban subidas.
+select public.preparar_votacion(dueno, local_id) from public.alarmas;

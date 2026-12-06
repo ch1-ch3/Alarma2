@@ -178,6 +178,8 @@ class MainActivity : Activity() {
             cuantos == 1 -> "Tu cómplice ya está maquinando algo."
             cuantos > 1 -> "Tus $cuantos cómplices ya están maquinando algo."
             !Nube.conCuenta(this) -> "Entrá con Google y sumá amigos: ellos van a elegir con qué despertarte."
+            amistades == null && sinInternet -> "No se pudo cargar lo de tus amigos (sin conexión). Tus alarmas suenan igual."
+            amistades == null -> "Cargando lo de tus amigos…"
             else -> "Todavía no tenés cómplices. Cuando sumes amigos, ellos van a elegir con qué despertarte."
         }))
         val alarmas = Almacen.todas(this)
@@ -479,7 +481,7 @@ class MainActivity : Activity() {
 
         val lista = amistades
         if (lista == null) {
-            contenido.addView(Estilo.etiqueta(this, "Cargando…", 16f, Estilo.TEXTO_SUAVE).apply { setPadding(0, Estilo.dp(this@MainActivity, 18), 0, 0) })
+            contenido.addView(Estilo.etiqueta(this, if (sinInternet) "No se pudo cargar. Revisá la conexión." else "Cargando…", 16f, Estilo.TEXTO_SUAVE).apply { setPadding(0, Estilo.dp(this@MainActivity, 18), 0, 0) })
             return
         }
         val recibidas = lista.filter { !it.aceptada && !it.pedidaPorMi }
@@ -561,16 +563,18 @@ class MainActivity : Activity() {
         val lista = complots
         val amigos = amistades?.count { it.aceptada } ?: 0
         when {
+            lista == null && sinInternet -> proximamente(R.drawable.ic_warning, "No se pudo cargar", "Sin conexión no podemos traer las alarmas de tus amigos. Tus alarmas suenan igual.")
             lista == null -> contenido.addView(Estilo.etiqueta(this, "Cargando…", 16f, Estilo.TEXTO_SUAVE))
             amigos == 0 -> {
                 proximamente(R.drawable.ic_group, "Sin cómplices todavía", "Sumá amigos por su @ID y acá vas a ver a qué hora suena cada uno.")
                 contenido.addView(Estilo.espacio(this, 16))
                 contenido.addView(Estilo.boton(this, "Sumar amigos", icono = R.drawable.ic_person_add) { actual = Pestana.AMIGOS; mostrar() })
             }
-            lista.isEmpty() -> proximamente(R.drawable.ic_complot, "Nadie tiene alarmas", "Tus cómplices no tienen alarmas puestas. Por ahora duermen tranquilos.")
+            // Solo las alarmas con complot en juego (abierto, o cerrado y por sonar): en las demás no hay nada que hacer.
+            lista.none { it.activa && it.votacion != null } -> proximamente(R.drawable.ic_complot, "Nadie tiene alarmas", "Tus cómplices no tienen alarmas puestas. Por ahora duermen tranquilos.")
             else -> {
                 val ahora = System.currentTimeMillis()
-                val orden = lista.sortedWith(compareBy({ !it.activa }, { it.proximoDisparo(ahora) }))
+                val orden = lista.filter { it.activa && it.votacion != null }.sortedBy { it.votacion!!.sonar }
                 for (a in orden) contenido.addView(tarjetaComplot(a, ahora))
                 contenido.addView(Estilo.etiqueta(this, "Se actualiza solo.", 14f, Estilo.TEXTO_SUAVE).apply { gravity = Gravity.CENTER })
             }
@@ -581,14 +585,29 @@ class MainActivity : Activity() {
         val t = Estilo.tarjetaOscura(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, Estilo.dp(this@MainActivity, 14)) }
         }
-        t.addView(Estilo.etiqueta(this, "${a.dueno.nombre} · @${a.dueno.usuario}", 16f, Estilo.MOSTAZA, fuerte = true))
+        t.addView(Estilo.etiqueta(this, a.dueno.nombre, 17f, Estilo.MOSTAZA, fuerte = true))
+        t.addView(Estilo.espacio(this, 10))
         t.addView(Estilo.tituloTexto(this, "%02d:%02d".format(a.hora, a.minuto), 48f, if (a.activa) Estilo.LINO else Estilo.TEXTO_SUAVE, extra = true))
         t.addView(Estilo.etiqueta(this, Alarma(0, a.hora, a.minuto, a.dias, 0).textoDias(), 15f, Estilo.TEXTO_SUAVE, fuerte = true))
         t.addView(Estilo.espacio(this, 12))
+        val v = a.votacion
         t.addView(Estilo.fila(this).apply {
-            if (a.activa) addView(chipCierre(this@MainActivity, a.proximoDisparo(ahora) - 15 * 60_000L - ahora))
-            else addView(Estilo.chip(this@MainActivity, "Apagada: zafó", Estilo.FONDO, Estilo.TEXTO_SUAVE, Estilo.BORDE_FONDO, R.drawable.ic_shield))
+            if (!a.activa) addView(Estilo.chip(this@MainActivity, "Apagada: zafó", Estilo.FONDO, Estilo.TEXTO_SUAVE, Estilo.BORDE_FONDO, R.drawable.ic_shield))
+            else if (v != null) addView(chipCierre(this@MainActivity, if (v.abierta) v.cierre() - ahora else 0))
+            else addView(chipCierre(this@MainActivity, a.proximoDisparo(ahora) - 15 * 60_000L - ahora))
         })
+        if (a.activa) {
+            t.addView(Estilo.espacio(this, 8))
+            t.addView(Estilo.fila(this).apply {
+                val n = v?.propuestas ?: 0
+                addView(Estilo.chip(this@MainActivity, when (n) { 0 -> "Sin propuestas"; 1 -> "1 propuesta"; else -> "$n propuestas" }, Estilo.FONDO, Estilo.LINO, Estilo.BORDE_FONDO, R.drawable.ic_campaign))
+            })
+            t.addView(Estilo.espacio(this, 12))
+            t.addView(Estilo.boton(this, if (v != null && v.sePuede(ahora)) "Complotar" else "Ver propuestas", Estilo.TipoBoton.PRINCIPAL, 16f, R.drawable.ic_complot) {
+                ComplotActivity.abrir(this, a)
+            }.apply { minHeight = Estilo.dp(this@MainActivity, 52) })
+            t.setOnClickListener { ComplotActivity.abrir(this, a) }
+        }
         return t
     }
 

@@ -21,9 +21,15 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Cuentas, amigos y complots (la alarma suena igual sin internet) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Saber cuándo vuelve la conexión para subir lo pendiente -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Grabar audios para proponer (se pide recién al tocar "Grabar") -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:directBootAware="true"
         android:theme="@style/Tema">
@@ -36,6 +42,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ComplotActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".SincroTrabajo"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <activity
             android:name=".AlarmActivity"

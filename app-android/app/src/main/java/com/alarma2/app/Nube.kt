@@ -43,7 +43,15 @@ object Nube {
 
     data class Perfil(val id: String, val usuario: String, val nombre: String)
     data class Amistad(val otro: Perfil, val aceptada: Boolean, val pedidaPorMi: Boolean)
-    data class AlarmaAmigo(val dueno: Perfil, val hora: Int, val minuto: Int, val dias: Int, val activa: Boolean, val proximo: Long?) {
+    /** Votación del día de una alarma ajena. abierta = todavía se puede proponer y votar. */
+    data class Votacion(val id: Long, val sonar: Long, val abierta: Boolean, val propuestas: Int) {
+        fun cierre() = sonar - 15 * 60_000L
+        fun sePuede(ahora: Long = System.currentTimeMillis()) = abierta && cierre() > ahora
+    }
+    data class Propuesta(val id: String, val autor: Perfil, val tipo: String, val banco: String?, val audio: String?, val nombre: String, val duracionMs: Int, val votos: Int)
+    data class Detalle(val votacion: Votacion?, val propuestas: List<Propuesta>, val miVoto: String?, val ganadora: String?)
+
+    data class AlarmaAmigo(val dueno: Perfil, val localId: Int, val hora: Int, val minuto: Int, val dias: Int, val activa: Boolean, val proximo: Long?, val votacion: Votacion? = null) {
         /** Próximo disparo: el que informó el dueño, o calculado si ese ya pasó. */
         fun proximoDisparo(ahora: Long = System.currentTimeMillis()): Long =
             proximo?.takeIf { it > ahora } ?: Alarma(0, hora, minuto, dias, 0).proximoDisparo(ahora)
@@ -144,6 +152,11 @@ object Nube {
     // ---------- Pedidos ----------
 
     private fun http(metodo: String, ruta: String, cuerpo: String?, token: String?, extra: Map<String, String> = emptyMap()): Pair<Int, String> {
+        val (c, b) = httpBytes(metodo, ruta, cuerpo?.toByteArray(), token, extra)
+        return c to String(b)
+    }
+
+    private fun httpBytes(metodo: String, ruta: String, cuerpo: ByteArray?, token: String?, extra: Map<String, String> = emptyMap()): Pair<Int, ByteArray> {
         val c = URL(SERVIDOR + ruta).openConnection() as HttpURLConnection
         try {
             c.requestMethod = metodo
@@ -153,10 +166,10 @@ object Nube {
             c.setRequestProperty("Content-Type", "application/json")
             if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
             extra.forEach { (k, v) -> c.setRequestProperty(k, v) }
-            if (cuerpo != null) { c.doOutput = true; c.outputStream.use { it.write(cuerpo.toByteArray()) } }
+            if (cuerpo != null) { c.doOutput = true; c.outputStream.use { it.write(cuerpo) } }
             val codigo = c.responseCode
-            val txt = (if (codigo < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-            return codigo to txt
+            val datos = (if (codigo < 400) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+            return codigo to datos
         } finally { c.disconnect() }
     }
 
@@ -237,7 +250,7 @@ object Nube {
             val arr = JSONArray()
             for (a in lista) arr.put(JSONObject()
                 .put("dueno", me).put("local_id", a.id).put("hora", a.hora).put("minuto", a.minuto)
-                .put("dias", a.dias).put("activa", a.activa)
+                .put("dias", a.dias).put("activa", a.activa).put("zona", java.util.TimeZone.getDefault().id)
                 .put("proximo", if (a.activa) Instant.ofEpochMilli(a.proximoDisparo(ahora)).toString() else JSONObject.NULL)
                 .put("actualizado", Instant.ofEpochMilli(ahora).toString()))
             rest(ctx, "POST", "alarmas?on_conflict=dueno,local_id", arr.toString(),
@@ -248,32 +261,132 @@ object Nube {
         Log.i(TAG, "Subí ${lista.size} alarmas")
     }
 
-    /** Alarmas de mis amigos. Las reglas del servicio ya filtran: solo llegan las de amigos aceptados. */
+    private fun fecha(o: JSONObject, campo: String) =
+        if (o.isNull(campo)) null else OffsetDateTime.parse(o.getString(campo)).toInstant().toEpochMilli()
+
+    private fun votacion(o: JSONObject): Votacion {
+        val c = o.optJSONArray("propuestas")
+        return Votacion(o.getLong("id"), fecha(o, "sonar")!!, o.getString("estado") == "abierta",
+            if (c != null && c.length() > 0) c.getJSONObject(0).optInt("count", 0) else 0)
+    }
+
+    /**
+     * Alarmas de mis amigos, cada una con su votación pendiente (la próxima que no sonó).
+     * Las reglas del servicio ya filtran: solo llegan las de amigos aceptados.
+     */
     fun alarmasDeAmigos(ctx: Context): List<AlarmaAmigo> {
-        val arr = JSONArray(rest(ctx, "GET", "alarmas?dueno=neq.${yo(ctx)}&select=hora,minuto,dias,activa,proximo,perfiles(id,usuario,nombre)"))
+        val ahora = enc(Instant.now().toString())
+        val arr = JSONArray(rest(ctx, "GET", "alarmas?dueno=neq.${yo(ctx)}" +
+            "&select=local_id,hora,minuto,dias,activa,proximo,perfiles(id,usuario,nombre),votaciones(id,sonar,estado,propuestas(count))" +
+            "&votaciones.sonar=gt.$ahora&votaciones.order=sonar"))
         return List(arr.length()) {
             val o = arr.getJSONObject(it)
-            val prox = if (o.isNull("proximo")) null else OffsetDateTime.parse(o.getString("proximo")).toInstant().toEpochMilli()
-            AlarmaAmigo(perfil(o.getJSONObject("perfiles")), o.getInt("hora"), o.getInt("minuto"), o.getInt("dias"), o.getBoolean("activa"), prox)
+            val vs = o.optJSONArray("votaciones")
+            AlarmaAmigo(perfil(o.getJSONObject("perfiles")), o.getInt("local_id"), o.getInt("hora"), o.getInt("minuto"), o.getInt("dias"),
+                o.getBoolean("activa"), fecha(o, "proximo"), if (vs != null && vs.length() > 0) votacion(vs.getJSONObject(0)) else null)
         }
+    }
+
+    // ---------- Complot: propuestas y votos ----------
+
+    /** Votación de una alarma ajena con sus propuestas (de la primera a la última) y los votos. */
+    fun detalle(ctx: Context, dueno: String, localId: Int): Detalle {
+        val ahora = enc(Instant.now().toString())
+        val vs = JSONArray(rest(ctx, "GET", "votaciones?dueno=eq.$dueno&local_id=eq.$localId&sonar=gt.$ahora&order=sonar&limit=1&select=id,sonar,estado,ganadora"))
+        if (vs.length() == 0) return Detalle(null, emptyList(), null, null)
+        val vo = vs.getJSONObject(0)
+        val v = votacion(vo)
+        val votos = JSONArray(rest(ctx, "GET", "votos?votacion=eq.${v.id}&select=votante,propuesta"))
+        val cuenta = HashMap<String, Int>()
+        var mio: String? = null
+        val me = yo(ctx)
+        for (i in 0 until votos.length()) {
+            val o = votos.getJSONObject(i)
+            cuenta.merge(o.getString("propuesta"), 1, Int::plus)
+            if (o.getString("votante") == me) mio = o.getString("propuesta")
+        }
+        val ps = JSONArray(rest(ctx, "GET", "propuestas?votacion=eq.${v.id}&order=creado" +
+            "&select=id,tipo,banco,audio,nombre,duracion_ms,autor:perfiles(id,usuario,nombre)"))
+        val lista = List(ps.length()) {
+            val o = ps.getJSONObject(it)
+            Propuesta(o.getString("id"), perfil(o.getJSONObject("autor")), o.getString("tipo"), o.optString("banco").takeIf { b -> b.isNotEmpty() && !o.isNull("banco") },
+                o.optString("audio").takeIf { a -> a.isNotEmpty() && !o.isNull("audio") }, o.getString("nombre"), o.getInt("duracion_ms"), cuenta[o.getString("id")] ?: 0)
+        }
+        return Detalle(v.copy(propuestas = lista.size), lista, mio, if (vo.isNull("ganadora")) null else vo.getString("ganadora"))
+    }
+
+    /**
+     * Manda una propuesta. Si es grabada o subida, primero sube el audio. Devuelve null si salió bien
+     * o el texto para mostrar si no.
+     */
+    fun proponer(ctx: Context, votacion: Long, tipo: String, nombre: String, duracionMs: Int, banco: String? = null, wav: java.io.File? = null): String? {
+        return try {
+            val me = yo(ctx)
+            val cuerpo = JSONObject().put("votacion", votacion).put("autor", me).put("tipo", tipo)
+                .put("nombre", nombre.take(40)).put("duracion_ms", duracionMs)
+            if (banco != null) cuerpo.put("banco", banco)
+            if (wav != null) {
+                val ruta = "$votacion/$me.wav"
+                var (c, t) = httpBytes("POST", "/storage/v1/object/audios/$ruta", wav.readBytes(), token(ctx),
+                    mapOf("Content-Type" to "audio/wav", "x-upsert" to "true"))
+                if (c == 401) { refrescar(ctx); val r = httpBytes("POST", "/storage/v1/object/audios/$ruta", wav.readBytes(), token(ctx), mapOf("Content-Type" to "audio/wav", "x-upsert" to "true")); c = r.first; t = r.second }
+                if (c >= 300) { Log.w(TAG, "Subir audio: $c ${String(t)}"); return if (c == 403 || c == 400) "El complot ya cerró o no podés proponer acá." else "No se pudo subir el audio. ¿Hay internet?" }
+                cuerpo.put("audio", ruta)
+            }
+            rest(ctx, "POST", "propuestas", cuerpo.toString())
+            Log.i(TAG, "Propuesta mandada: $tipo ${banco ?: ""} en votación $votacion")
+            null
+        } catch (e: Falla) {
+            Log.w(TAG, "Proponer: ${e.detalle}")
+            when {
+                e.detalle.contains("propuestas_banco_unico") -> "Ese sonido ya lo propusieron. Podés votarlo."
+                e.detalle.contains("23505") -> "Ya propusiste un sonido para esta alarma."
+                e.codigo == 403 || e.detalle.contains("42501") -> "El complot ya cerró: no se puede proponer."
+                else -> "No se pudo mandar (${e.codigo})."
+            }
+        } catch (e: Exception) {
+            "No se pudo mandar. ¿Hay internet?"
+        }
+    }
+
+    /** Vota (o cambia el voto). Devuelve null si salió bien. */
+    fun votar(ctx: Context, votacion: Long, propuesta: String): String? = try {
+        rest(ctx, "POST", "votos?on_conflict=votacion,votante",
+            JSONObject().put("votacion", votacion).put("votante", yo(ctx)).put("propuesta", propuesta).toString(),
+            mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"))
+        Log.i(TAG, "Voto en votación $votacion: $propuesta")
+        null
+    } catch (e: Falla) {
+        Log.w(TAG, "Votar: ${e.detalle}")
+        if (e.codigo == 403 || e.detalle.contains("42501")) "El complot ya cerró: no se puede votar." else "No se pudo votar (${e.codigo})."
+    } catch (e: Exception) { "No se pudo votar. ¿Hay internet?" }
+
+    /** Baja el audio de una propuesta (queda guardado en el celular para no bajarlo de nuevo). */
+    fun bajarAudio(ctx: Context, ruta: String): java.io.File {
+        val f = java.io.File(ctx.cacheDir, "audios/" + ruta.replace('/', '_'))
+        if (f.exists() && f.length() > 44) return f
+        var (c, b) = httpBytes("GET", "/storage/v1/object/authenticated/audios/$ruta", null, token(ctx))
+        if (c == 401) { refrescar(ctx); val r = httpBytes("GET", "/storage/v1/object/authenticated/audios/$ruta", null, token(ctx)); c = r.first; b = r.second }
+        if (c >= 300) throw Falla(c, String(b))
+        f.parentFile?.mkdirs()
+        f.writeBytes(b)
+        return f
     }
 }
 
 /**
  * Sube las alarmas un ratito después de cada cambio, en otro hilo.
- * Si no hay cuenta, internet o el celular sigue bloqueado tras reiniciar, no hace nada.
+ * Si no hay internet, deja un trabajo anotado en Android que corre solo apenas vuelve la conexión
+ * (aunque la app esté cerrada). Nada de esto toca la alarma del celular.
  */
 object Sincro {
+    private const val TRABAJO = 7701
     private val hilo = HandlerThread("sincro").apply { start() }
     private val manejador = Handler(hilo.looper)
     private var app: Context? = null
     private val tarea = Runnable {
         val ctx = app ?: return@Runnable
-        try {
-            if (Nube.conCuenta(ctx) && Nube.perfilGuardado(ctx) != null) Nube.subirAlarmas(ctx, Almacen.todas(ctx))
-        } catch (e: Throwable) {
-            Log.w("Alarma2", "No se pudieron subir las alarmas: ${e.message}")
-        }
+        if (!subirAhora(ctx)) reintentarConConexion(ctx)
     }
 
     fun avisar(ctx: Context) {
@@ -283,4 +396,51 @@ object Sincro {
             manejador.postDelayed(tarea, 1500)
         } catch (_: Throwable) {}
     }
+
+    /** Sube ya. Devuelve false si hay que volver a probar más tarde (sin internet, celular bloqueado). */
+    fun subirAhora(ctx: Context): Boolean {
+        return try {
+            if (!Nube.conCuenta(ctx)) {
+                // Recién prendido y bloqueado: la cuenta no se puede leer todavía, se reintenta.
+                val bloqueado = !(ctx.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true)
+                return !bloqueado
+            }
+            if (Nube.perfilGuardado(ctx) == null) return true
+            Nube.subirAlarmas(ctx, Almacen.todas(ctx))
+            ctx.getSystemService(android.app.job.JobScheduler::class.java)?.cancel(TRABAJO)
+            true
+        } catch (e: Throwable) {
+            Log.w("Alarma2", "No se pudieron subir las alarmas: ${e.message}")
+            false
+        }
+    }
+
+    fun reintentarConConexion(ctx: Context) {
+        try {
+            val js = ctx.getSystemService(android.app.job.JobScheduler::class.java) ?: return
+            val info = android.app.job.JobInfo.Builder(TRABAJO, android.content.ComponentName(ctx, SincroTrabajo::class.java))
+                .setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY)
+                .setBackoffCriteria(30_000, android.app.job.JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                .setPersisted(true)
+                .build()
+            js.schedule(info)
+            Log.i("Alarma2", "Subida pendiente: se hace sola cuando vuelva internet")
+        } catch (e: Throwable) {
+            Log.w("Alarma2", "No se pudo dejar la subida pendiente: ${e.message}")
+        }
+    }
+}
+
+/** Trabajo que Android corre cuando vuelve la conexión: sube la copia de las alarmas. */
+class SincroTrabajo : android.app.job.JobService() {
+    override fun onStartJob(p: android.app.job.JobParameters): Boolean {
+        Thread {
+            val ok = Sincro.subirAhora(applicationContext)
+            Log.i("Alarma2", if (ok) "Volvió internet: alarmas subidas" else "Volvió internet pero no se pudo subir; se reintenta")
+            jobFinished(p, !ok)
+        }.start()
+        return true
+    }
+
+    override fun onStopJob(p: android.app.job.JobParameters) = true
 }
