@@ -73,6 +73,17 @@
             android:exported="false"
             android:directBootAware="true" />
 
+        <!-- Baja el sonido ganador un minuto después del cierre de la votación -->
+        <receiver
+            android:name=".BajarReceiver"
+            android:exported="false"
+            android:directBootAware="true" />
+
+        <service
+            android:name=".BajarTrabajo"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true"

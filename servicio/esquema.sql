@@ -348,3 +348,51 @@ select cron.schedule('cerrar_votaciones', '* * * * *', 'select public.cerrar_vot
 
 -- Abrir la votación de las alarmas que ya estaban subidas.
 select public.preparar_votacion(dueno, local_id) from public.alarmas;
+
+
+-- =====================================================================
+-- F4: retirar el voto y que el dueño baje el sonido ganador al cerrar
+-- Se puede correr de nuevo sin romper nada.
+-- =====================================================================
+
+-- Retirar el voto (D17): solo el propio y con la votación abierta.
+grant delete on public.votos to authenticated;
+drop policy if exists votos_retirar on public.votos;
+create policy votos_retirar on public.votos for delete to authenticated
+  using (votante = auth.uid() and public.puede_complotar(votacion));
+
+-- Lo que el celular del dueño necesita para sonar: la votación ya cerrada de su alarma
+-- y el orden de los sonidos (ganador primero). Solo lo mínimo para tocarlos: ni nombre ni autor
+-- (eso se revela en F5). Antes del cierre devuelve nada: el dueño no puede espiar.
+create or replace function public.mis_sonidos(p_local int)
+returns table (votacion bigint, sonar timestamptz, posicion int, propuesta uuid, banco text, audio text)
+language sql stable security definer set search_path = public as $$
+  with v as (
+    select x.id, x.sonar, x.orden from public.votaciones x
+    where x.dueno = auth.uid() and x.local_id = p_local and x.estado = 'cerrada'
+      and x.sonar > now() - interval '3 hours'
+    order by x.sonar desc limit 1
+  )
+  select v.id, v.sonar, o.n::int, p.id, p.banco, p.audio
+  from v
+  left join lateral unnest(v.orden) with ordinality as o(pid, n) on true
+  left join public.propuestas p on p.id = o.pid
+  order by o.n;
+$$;
+revoke all on function public.mis_sonidos(int) from public, anon;
+grant execute on function public.mis_sonidos(int) to authenticated;
+
+-- El dueño puede bajar los audios de sus alarmas solo cuando la votación ya cerró.
+create or replace function public.audio_del_dueno(ruta text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.propuestas p join public.votaciones x on x.id = p.votacion
+    where p.audio = ruta and x.dueno = auth.uid() and x.estado = 'cerrada'
+  );
+$$;
+revoke all on function public.audio_del_dueno(text) from public, anon;
+grant execute on function public.audio_del_dueno(text) to authenticated;
+
+drop policy if exists audios_ver on storage.objects;
+create policy audios_ver on storage.objects for select to authenticated
+  using (bucket_id = 'audios' and (public.audio_visible(name) or public.audio_propio_sin_mandar(name) or public.audio_del_dueno(name)));

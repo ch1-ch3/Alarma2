@@ -126,15 +126,19 @@ object Programador {
         val am = ctx.getSystemService(AlarmManager::class.java)
         if (!a.activa) {
             am.cancel(intentDisparo(ctx, a.id))
+            Ganador.cancelarBajada(ctx, a.id)
             return
         }
         val cuando = a.proximoDisparo()
         val info = AlarmManager.AlarmClockInfo(cuando, intentMostrar(ctx))
         am.setAlarmClock(info, intentDisparo(ctx, a.id))
+        // Aparte, y sin poder trabar lo de arriba: el despertador que baja el sonido ganador.
+        Ganador.programarBajada(ctx, a)
     }
 
     fun cancelar(ctx: Context, id: Int) {
         ctx.getSystemService(AlarmManager::class.java).cancel(intentDisparo(ctx, id))
+        Ganador.cancelarBajada(ctx, id)
     }
 
     /** Vuelve a armar todas (al prender el celular, al cambiar la hora, al abrir la app). */

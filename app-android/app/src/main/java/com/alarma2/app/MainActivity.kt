@@ -686,6 +686,7 @@ class MainActivity : Activity() {
                         Hoja.confirmar(this@MainActivity, "¿Borrar la alarma?", "La de las ${existente.textoHora()} se va para siempre.", "Sí, borrarla") {
                             Programador.cancelar(this@MainActivity, existente.id)
                             Almacen.borrar(this@MainActivity, existente.id)
+                            Ganador.olvidar(this@MainActivity, existente.id)
                             d.dismiss()
                             mostrar()
                         }

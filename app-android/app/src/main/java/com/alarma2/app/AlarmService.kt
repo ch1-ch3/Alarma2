@@ -47,6 +47,8 @@ class AlarmService : Service() {
     private var volumenAnterior: Int = -1
     private var wakeLock: PowerManager.WakeLock? = null
     private var vibrador: Vibrator? = null
+    /** Sonidos a probar en orden (ganador o el que sigue al posponer). Vacío = reserva. */
+    private var candidatos: List<Pair<Int, Ganador.Pieza>> = emptyList()
 
     private val autoPosponer = Runnable { Log.i(TAG, "10 minutos sin apagar: se pospone sola"); posponer() }
     private val otraVuelta = Runnable {
@@ -88,6 +90,12 @@ class AlarmService : Service() {
 
         sonandoId = id
         Log.i(TAG, "Suena la alarma $id (${alarma.textoHora()}) al ${alarma.volumen}%")
+
+        // ¿Viene de posponer? Entonces toca el siguiente sonido de la lista.
+        val posponiendo = alarma.pospuestaHasta > 0
+        candidatos = try { Ganador.elegir(this, alarma, posponiendo) } catch (e: Throwable) {
+            Log.w(TAG, "No se pudo elegir el sonido; suena la reserva", e); emptyList()
+        }
 
         // Dejamos armada la próxima vez desde ya, por si algo cierra este servicio.
         alarma.pospuestaHasta = 0
@@ -148,25 +156,54 @@ class AlarmService : Service() {
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
+        // Primero el ganador (o el que toca al posponer); si uno no anda, el siguiente; al final, la reserva.
+        while (candidatos.isNotEmpty()) {
+            val (indice, pieza) = candidatos.first()
+            candidatos = candidatos.drop(1)
+            val mp = MediaPlayer()
+            try {
+                mp.setAudioAttributes(attrs)
+                if (pieza.banco != null) assets.openFd("banco/${pieza.banco}.wav").use { fd -> mp.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length) }
+                else mp.setDataSource(pieza.archivo!!)
+                empezar(mp)
+                Ganador.anotarSonado(this, sonandoId, indice)
+                Log.i(TAG, "Suena el sonido del complot n° ${indice + 1} (${if (pieza.banco != null) "banco ${pieza.banco}" else "audio bajado"})")
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "El sonido n° ${indice + 1} no anduvo; pruebo el siguiente", e)
+                mp.release()
+            }
+        }
         val mp = MediaPlayer()
         try {
             mp.setAudioAttributes(attrs)
             resources.openRawResourceFd(R.raw.reserva).use { fd ->
                 mp.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
             }
-            mp.setVolume(1f, 1f)
-            mp.setOnCompletionListener {
-                Log.i(TAG, "Terminó una vuelta; 1 s de silencio")
-                handler.postDelayed(otraVuelta, SILENCIO_ENTRE_VUELTAS_MS)
-            }
-            mp.prepare()
-            mp.start()
-            player = mp
+            empezar(mp)
+            Log.i(TAG, "Suena el sonido de reserva")
         } catch (e: Exception) {
             Log.e(TAG, "No pudo sonar el audio; vibra como último recurso", e)
             mp.release()
             vibrar()
         }
+    }
+
+    /** Arranca el sonido en loop: al terminar, 1 s de silencio y otra vuelta. Si se rompe al sonar, pasa al siguiente. */
+    private fun empezar(mp: MediaPlayer) {
+        mp.setVolume(1f, 1f)
+        mp.setOnCompletionListener {
+            Log.i(TAG, "Terminó una vuelta; 1 s de silencio")
+            handler.postDelayed(otraVuelta, SILENCIO_ENTRE_VUELTAS_MS)
+        }
+        mp.setOnErrorListener { _, que, extra ->
+            Log.w(TAG, "El sonido se cortó con error ($que/$extra); pasa al siguiente o a la reserva")
+            handler.post { if (sonandoId >= 0) arrancarSonido() }
+            true
+        }
+        mp.prepare()
+        mp.start()
+        player = mp
     }
 
     private fun ponerVolumen(porcentaje: Int) {

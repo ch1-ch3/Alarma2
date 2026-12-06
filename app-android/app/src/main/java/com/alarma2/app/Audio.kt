@@ -31,6 +31,8 @@ object Banco {
         Sonido("tambores", "Redoble y platillo", 4200),
         Sonido("payaso", "Bocina de payaso", 2800),
         Sonido("submarino", "Alarma de submarino", 4300),
+        Sonido("arpa", "Arpa tranqui", 5600),
+        Sonido("guitarrita", "Guitarrita", 5600),
     )
 
     fun buscar(id: String?) = sonidos.firstOrNull { it.id == id }

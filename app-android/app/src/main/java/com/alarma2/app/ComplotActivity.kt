@@ -179,7 +179,7 @@ class ComplotActivity : Activity() {
         val lider = if (!v.abierta) d.ganadora else d.propuestas.withIndex()
             .sortedWith(compareBy({ -it.value.votos }, { it.index })).first().value.id
         for (p in d.propuestas) contenido.addView(tarjetaPropuesta(p, v, sePuede, p.id == d.miVoto, p.id == lider, p.autor.id == yo))
-        if (sePuede) contenido.addView(Estilo.etiqueta(this, "Un voto por persona. Lo podés cambiar hasta que cierre. Se vale votarte.", 14f, Estilo.TEXTO_SUAVE).apply {
+        if (sePuede) contenido.addView(Estilo.etiqueta(this, "Un voto por persona. Lo podés cambiar o retirar hasta que cierre. Se vale votarte.", 14f, Estilo.TEXTO_SUAVE).apply {
             gravity = Gravity.CENTER
             setPadding(0, Estilo.dp(this@ComplotActivity, 6), 0, 0)
         })
@@ -257,15 +257,29 @@ class ComplotActivity : Activity() {
         val origen = when (p.tipo) { "grabado" -> "Grabado"; "subido" -> "Subido"; else -> "Del banco" }
         der.addView(Estilo.etiqueta(this, "$origen · ${(p.duracionMs + 500) / 1000} s", 14f, Estilo.TEXTO_SUAVE))
 
-        val marcas = Estilo.fila(this)
-        if (gana) marcas.addView(chipChico(if (v.abierta) "Va ganando" else "Ganó", Estilo.MOSTAZA, Estilo.TINTA, R.drawable.ic_star))
-        if (miVoto) {
-            if (gana) marcas.addView(Estilo.espacio(this, 1).apply { layoutParams = LinearLayout.LayoutParams(Estilo.dp(this@ComplotActivity, 8), 1) })
-            marcas.addView(chipChico("Tu voto", Estilo.VERDE_OK_FONDO, Estilo.VERDE_OK, R.drawable.ic_check))
-        }
-        if (marcas.childCount > 0) {
+        // "Va ganando" arriba; "Tu voto" con su "Retirar" en su propia línea, para que entren bien.
+        if (gana) {
             der.addView(Estilo.espacio(this, 10))
-            der.addView(marcas)
+            der.addView(Estilo.fila(this).apply { addView(chipChico(if (v.abierta) "Va ganando" else "Ganó", Estilo.MOSTAZA, Estilo.TINTA, R.drawable.ic_star)) })
+        }
+        if (miVoto) {
+            der.addView(Estilo.espacio(this, if (gana) 6 else 10))
+            val voto = Estilo.fila(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            voto.addView(chipChico("Tu voto", Estilo.VERDE_OK_FONDO, Estilo.VERDE_OK, R.drawable.ic_check))
+            if (sePuede) {
+                // Botón chico para arrepentirse: solo mientras el complot sigue abierto.
+                voto.addView(Estilo.etiqueta(this, "Retirar", 14f, Estilo.TEXTO_SUAVE, fuerte = true).apply {
+                    paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                    val q = Estilo.dp(this@ComplotActivity, 10)
+                    setPadding(q, 0, q, 0)
+                    minHeight = Estilo.dp(this@ComplotActivity, 40)
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    contentDescription = "Retirar tu voto"
+                    setOnClickListener { retirar(v, p) }
+                })
+            }
+            der.addView(voto)
         }
         if (!miVoto && sePuede) {
             der.addView(Estilo.espacio(this, 10))
@@ -286,6 +300,16 @@ class ComplotActivity : Activity() {
             val e = Nube.votar(this, v.id, p.id)
             runOnUiThread {
                 Toast.makeText(this, e ?: "Votaste \"${p.nombre}\"", Toast.LENGTH_SHORT).show()
+                cargar()
+            }
+        }
+    }
+
+    private fun retirar(v: Nube.Votacion, p: Nube.Propuesta) {
+        Nube.enSegundoPlano {
+            val e = Nube.retirarVoto(this, v.id)
+            runOnUiThread {
+                Toast.makeText(this, e ?: "Retiraste tu voto a \"${p.nombre}\"", Toast.LENGTH_SHORT).show()
                 cargar()
             }
         }

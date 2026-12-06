@@ -361,6 +361,50 @@ object Nube {
         if (e.codigo == 403 || e.detalle.contains("42501")) "El complot ya cerró: no se puede votar." else "No se pudo votar (${e.codigo})."
     } catch (e: Exception) { "No se pudo votar. ¿Hay internet?" }
 
+    /** Retira mi voto (solo con la votación abierta). Devuelve null si salió bien. */
+    fun retirarVoto(ctx: Context, votacion: Long): String? = try {
+        val r = rest(ctx, "DELETE", "votos?votacion=eq.$votacion&votante=eq.${yo(ctx)}", null,
+            mapOf("Prefer" to "return=representation"))
+        if (JSONArray(r).length() == 0) "El complot ya cerró: el voto queda." else {
+            Log.i(TAG, "Voto retirado en votación $votacion"); null
+        }
+    } catch (e: Falla) {
+        Log.w(TAG, "Retirar voto: ${e.detalle}")
+        "No se pudo retirar (${e.codigo})."
+    } catch (e: Exception) { "No se pudo retirar. ¿Hay internet?" }
+
+    /** Un sonido para mi alarma, en el orden del cierre (ganador primero). */
+    data class Sonido(val posicion: Int, val propuesta: String, val banco: String?, val audio: String?)
+    /** Votación cerrada de mi alarma. sonidos vacío = nadie propuso. */
+    data class MisSonidos(val votacion: Long, val sonar: Long, val sonidos: List<Sonido>)
+
+    /**
+     * Lo que va a sonar en mi alarma, solo si la votación ya cerró (antes, null: no se puede espiar).
+     * Nunca se muestra en pantalla: solo lo usa la alarma.
+     */
+    fun misSonidos(ctx: Context, localId: Int): MisSonidos? {
+        val arr = JSONArray(rest(ctx, "POST", "rpc/mis_sonidos", JSONObject().put("p_local", localId).toString()))
+        if (arr.length() == 0) return null
+        val o0 = arr.getJSONObject(0)
+        val lista = ArrayList<Sonido>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.isNull("posicion") || o.isNull("propuesta")) continue
+            lista.add(Sonido(o.getInt("posicion"), o.getString("propuesta"),
+                if (o.isNull("banco")) null else o.getString("banco"), if (o.isNull("audio")) null else o.getString("audio")))
+        }
+        return MisSonidos(o0.getLong("votacion"), fecha(o0, "sonar")!!, lista.sortedBy { it.posicion })
+    }
+
+    /** Baja un audio del depósito a un archivo (sin guardarlo en otro lado). */
+    fun bajarAudioA(ctx: Context, ruta: String, destino: java.io.File) {
+        var (c, b) = httpBytes("GET", "/storage/v1/object/authenticated/audios/$ruta", null, token(ctx))
+        if (c == 401) { refrescar(ctx); val r = httpBytes("GET", "/storage/v1/object/authenticated/audios/$ruta", null, token(ctx)); c = r.first; b = r.second }
+        if (c >= 300) throw Falla(c, String(b))
+        destino.parentFile?.mkdirs()
+        destino.writeBytes(b)
+    }
+
     /** Baja el audio de una propuesta (queda guardado en el celular para no bajarlo de nuevo). */
     fun bajarAudio(ctx: Context, ruta: String): java.io.File {
         val f = java.io.File(ctx.cacheDir, "audios/" + ruta.replace('/', '_'))
