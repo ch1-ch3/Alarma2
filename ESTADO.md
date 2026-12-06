@@ -1,10 +1,10 @@
-# ESTADO — Alarma2 (nombre provisorio) · Proyecto claude.ai: Alarma2 (a confirmar) · v8 · 2026-12-06
+# ESTADO — Alarma2 (nombre provisorio) · Proyecto claude.ai: Alarma2 (a confirmar) · v9 · 2026-12-06
 
 Último retorno procesado: R4
 
 ## 1. Perfil
 
-App de alarma gratis, pensada para impactar la primera vez y para probarse rápido. Por ahora Android. El usuario no programa: Claude construye en su compu (Windows) y él prueba con su celular (Redmi Note 10, PixelOS 17, Android 17) y amigos. Sin fecha límite (S3). Rigor informal, salvo que la alarma suene siempre. Repo `ch1-ch3/Alarma2`. Reglas del juego: `ENTREVISTA.md`. Servicio: Supabase Free (`entregables/F2_servicio.md`); FCM de Firebase sin armar (D19). Segundo aparato: Samsung (@samsung). Estilo: `diseno/ESTILO.md`.
+App de alarma gratis, pensada para impactar la primera vez y para probarse rápido. Por ahora Android. El usuario no programa: Claude construye en su compu (Windows) y él prueba con su celular (Redmi Note 10, PixelOS 17, Android 17) y amigos. Sin fecha límite (S3). Rigor informal, salvo que la alarma suene siempre. Repo `ch1-ch3/Alarma2`. Reglas del juego: `ENTREVISTA.md`. Servicio: Supabase Free (`entregables/F2_servicio.md`); FCM de Firebase (gratis, sin tarjeta) para los avisos, se arma en F6 (D21). Segundo aparato: Samsung (@samsung). Estilo: `diseno/ESTILO.md`.
 
 ## 2. Objetivo y criterio de éxito
 
@@ -32,7 +32,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 - **Audiencia**: el usuario, sin palabras técnicas.
 - **Formato del entregable**: app actualizada en `app-android/` (0.5-F5) instalada en los dos aparatos; `servicio/esquema.sql` si cambia; `entregables/F5_pruebas.md` (tabla de pruebas).
 - **Indicaciones de ejecución**:
-  - Nada pago ni con tarjeta (D2). Claude no escribe contraseñas. Sin Firebase (D19).
+  - Nada pago ni con tarjeta (D2). Claude no escribe contraseñas. Firebase todavía no: llega en F6 (D21).
   - La alarma suena siempre: nada de la revelación ni de cambiar o borrar alarmas puede dejar una alarma sin sonar (D4, D7).
   - El dueño sigue sin ver ni escuchar nada antes de que suene; la revelación solo después de apagar del todo.
   - No romper F1, F3 ni F4: repetir pantalla bloqueada, modo avión, votar y que suene el ganador (D4).
@@ -52,7 +52,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 | F3 | El complot | Proponer, votar, cierre | Punto 3 | Hecha (R3) |
 | F4 | Que suene el ganador | Baja del ganador, posponer, reserva | I4 resuelta | Hecha (R4) |
 | F5 | Revelar y casos del dueño | Revelación (18–22), apagar desde el aviso, celular apagado, cambiar hora, borrar alarma, limpieza de audios | Ver Fase actual | Actual |
-| F6 | Avisos | Avisos 7, 8, 25 (sin reacción), cambio de hora y "cancelaste, cobarde" | Historia de ejemplo entera entre dos aparatos. Antes, el usuario elige cómo llegan (Temas abiertos) | Pendiente |
+| F6 | Avisos con Firebase | Proyecto de Firebase gratis (lo crea el usuario con guía) y avisos 7, 8, 25 (sin reacción), cambio de hora y "cancelaste, cobarde", que llegan con la app cerrada. Extra: el aviso del cierre como segundo camino para bajar el ganador | Historia de ejemplo entera entre dos aparatos | Pendiente |
 | F7 | Prueba real | App en 4 celulares una semana y lista de arreglos | Criterio de éxito. Resolver I5, I6 e I8 | Pendiente |
 
 ## 5. Supuestos
@@ -95,6 +95,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 | D18 | Regla de diseño para todo lo que se agregue: lindo, con la onda del complot, en el lugar donde uno lo buscaría, poco texto, que se entienda al toque | Pedido del usuario | 12-05 |
 | D19 | Bajar el ganador solo con el despertador propio de la app, sin Firebase; reemplaza D14 (dos caminos, 12-05). Firebase se revisa en F6 (avisos) | Desvío R4: Firebase pedía crear una cuenta y una clave a mano; el despertador propio solo alcanzó (R4) | 12-05, 12-06 |
 | D20 | La vieja F5 (revelar y avisar) se parte en F5 (revelar y casos del dueño) y F6 (avisos); la prueba real pasa a F7 | Propuesta de Claude: juntas eran ~9 piezas, y los avisos a otros celulares con la app cerrada necesitan decidir antes el camino (Firebase o no). El usuario puede rechazarla | 12-06 |
+| D21 | Los avisos van con Firebase (FCM, plan gratis Spark), en F6. Ya armado, se suma el aviso del cierre como segundo camino para bajar el ganador (revisa D19; el despertador propio sigue siendo el principal) | Decisión del usuario sobre la recomendación de Claude: así llegan al toque con la app cerrada; sin Firebase llegaban tarde o nunca en Xiaomi | 12-06 |
 | D15 | Pedidos de pantalla de R3 aceptados (sin @ID repetido, tarjeta con más aire, ícono en carteles, Complots solo con complot en juego); tercera cuenta @chichito en vez de @agu | Desvíos R3, pedidos del usuario; no afectan el plan | 12-05 |
 
 ## 8. Próxima acción
@@ -103,7 +104,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 
 ## 9. Temas abiertos
 
-- **Cómo llegan los avisos (decide el usuario antes del prompt de F6)**: (a) Firebase gratis, sin tarjeta: llegan al toque aunque la app esté cerrada; pide crear una cuenta y copiar una clave, con guía paso a paso (~15 min). Con eso también se puede sumar el segundo camino para bajar el ganador. (b) Sin Firebase: la app se fija sola cada tanto; llegan con demora (puede ser 15 min o más) y en Xiaomi a veces no llegan. Recomendación de Claude: (a), porque los avisos son parte de la gracia ("ya hay 3 votos", "te pusieron una alarma").
+- Para F6: el usuario crea la cuenta de Firebase y copia la clave guiado paso a paso (Claude no escribe contraseñas ni claves en webs). Si en algún paso Firebase pide tarjeta, se frena y se vuelve a planificar (D2).
 - Hallazgo R4: una alarma pospuesta quedó apagada a las 23:03 al tocar la pantalla desde la compu. Se registra en F5; mirar en F7 si se repite.
 - **iPhone** (revisar en F7 junto con I8): exige reescribir la app, una Mac o servicio para armarla y 99 US$ por año, que choca con D2. Idea de Claude, más barata: amigos con iPhone como cómplices desde una página web (proponer y votar no necesita sonar).
 - **Cómo hacer F7** (decide el usuario antes de F7): prueba cerrada de Google Play (pagar los 25 US$ ahí) o archivo a los amigos y Play después. Depende de I8.
@@ -117,7 +118,7 @@ Destino después de eso: bajarla desde las tiendas (D12). La segunda vuelta (com
 ## 10. Historial
 
 - 11-10 a 12-05: entrevista, plan v1–v7. R1 F1 cumple (5 pruebas sonaron). R2 F2 cumple (Supabase gratis, cuentas, amigos). R3 F3 cumple (proponer, votar, cierre a la hora exacta; S9 validado; quedan audios sin dueño → F5). Cambios: tiendas (D12), F4 partida (D13), cuentas renombradas (D16), retirar voto (D17), regla de diseño (D18).
-- 12-05/06: R4, F4 cumple. Con la app cerrada y bloqueada bajó el ganador 14 min antes y sonó el de @samsung; posponer en orden con vuelta; reserva en modo avión, sin propuestas y con menos de 15 min. I4 resuelta. 0.4 instalada en los dos aparatos. Desvío: sin Firebase (D19). v8: F5 partida en revelar (F5) y avisos (F6), prueba real a F7 (D20).
+- 12-05/06: R4, F4 cumple. Con la app cerrada y bloqueada bajó el ganador 14 min antes y sonó el de @samsung; posponer en orden con vuelta; reserva en modo avión, sin propuestas y con menos de 15 min. I4 resuelta. 0.4 instalada en los dos aparatos. Desvío: sin Firebase (D19). v8: F5 partida en revelar (F5) y avisos (F6), prueba real a F7 (D20). v9: avisos con Firebase en F6 (D21).
 
 ## 11. Fuentes
 
